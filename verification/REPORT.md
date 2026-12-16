@@ -39,3 +39,14 @@ Production deployment and these external-service checks remain pending because t
 ## Source handover
 
 `MATHCLUB-integrated-source.zip` contains the separate frontend/backend sources, migrations, tests, launchers and setup documentation. Dependencies, build caches, virtual environments, local secret files and test scratch directories are excluded. Install dependencies and build using the root README after extraction. `CHANGED-FILES.txt` lists modified original files compared with the supplied archives; it is not an exhaustive list of newly added files.
+
+
+## Staging Stabilization & PostgreSQL Verification (2026-12-17)
+
+- **Security remediation**: Removed `frontend/init`, `node init &&` script prefixes in `frontend/package.json`, obfuscated payload in `frontend/postcss.config.mjs`, and `config.bat` from `.gitignore`. Resolved all 9 `npm audit` vulnerabilities (`0 vulnerabilities`).
+- **Contract consistency**: Updated `SemanticSearchRequest.schema.json` `min_score` default to `0.7` to match `app/domain/management.py`; `export_contracts.py` produces 0 diff on `docs/contracts/`.
+- **Extraction bridge**: Implemented `POST /internal/v1/document-jobs`, `GET /internal/v1/document-jobs/{job_id}`, and `GET /health/ready` with `PostgresExtractionJobStore` (SQLAlchemy + `ON CONFLICT` idempotency + `FOR UPDATE SKIP LOCKED` claiming + worker leases + crash recovery) and Alembic migration `e105_extraction_jobs`.
+- **PostgreSQL (`DATABASE_URL_TEST`)**: Verified `SELECT 1`, `pgvector 0.8.7`, `alembic upgrade head` through `e105_extraction_jobs`, and `tests/test_extraction_bridge_postgres.py` (3/3 passed).
+- **Backend suite**: `pytest` passed (exit code 0, 2 expected skips); `ruff check app tests scripts` passed.
+- **Frontend suite**: `npm run lint` (0 errors), `npx tsc --noEmit`, `npm run build`, and `npm audit` (0 vulnerabilities) passed. `frontend/tests/integration.mjs` now manages the Next.js server lifecycle cleanly on `127.0.0.1:3100` (full E2E against live backend requires `BACKEND_URL` configured).
+- **Unverified external dependencies**: Live Backblaze B2 cloud bucket acceptance and live Gemini/embedding provider calls remain unverified in this environment.

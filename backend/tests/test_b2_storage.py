@@ -67,7 +67,7 @@ def test_b2_configuration_requires_all_credentials():
     with pytest.raises(ValueError, match="HTTPS origin"):
         B2Settings("http://s3.example", "bucket", "key", "secret")
     with pytest.raises(ValueError, match="configured together"):
-        StorageSettings(b2_endpoint_url="https://s3.example")
+        StorageSettings(_env_file=None, b2_endpoint_url="https://s3.example")
     with pytest.raises(ValueError, match="HTTPS origin"):
         StorageSettings(
             b2_endpoint_url="http://s3.example",

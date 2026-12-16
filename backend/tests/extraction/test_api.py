@@ -497,10 +497,15 @@ def test_extract_generic_error_returns_500_sanitized(dummy_preprocessed_result):
 
 def test_cors_headers_present(client):
     """Verify CORS preflight OPTIONS request returns appropriate headers."""
+    from app.extraction.config import settings
+
+    origin = "http://localhost:3000"
+    if settings.CORS_ORIGINS and settings.CORS_ORIGINS != ["*"]:
+        origin = settings.CORS_ORIGINS[0]
     response = client.options(
         "/api/v1/papers/extract",
         headers={
-            "Origin": "http://localhost:3000",
+            "Origin": origin,
             "Access-Control-Request-Method": "POST",
             "Access-Control-Request-Headers": "content-type",
         },

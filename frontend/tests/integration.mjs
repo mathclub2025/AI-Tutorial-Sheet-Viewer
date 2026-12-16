@@ -1,5 +1,52 @@
 import assert from "node:assert/strict";
-const origin = process.env.TEST_ORIGIN || "http://localhost:3100";
+import { spawn } from "node:child_process";
+
+const origin = process.env.TEST_ORIGIN || "http://127.0.0.1:3100";
+const manageServer = !process.env.TEST_ORIGIN;
+
+async function waitForReady(url, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.status < 500) return;
+    } catch {
+      // Server not listening yet
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`Server at ${url} did not become ready within ${timeoutMs}ms`);
+}
+
+let serverProc = null;
+let serverLogs = "";
+if (manageServer) {
+  serverProc = spawn("npx", ["next", "start", "-p", "3100", "-H", "127.0.0.1"], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, PORT: "3100" },
+  });
+  serverProc.stdout.on("data", (d) => { serverLogs += d.toString(); });
+  serverProc.stderr.on("data", (d) => { serverLogs += d.toString(); });
+}
+
+try {
+  if (manageServer) {
+    await waitForReady(`${origin}/`, 30000);
+  }
+  await runTests();
+} catch (err) {
+  if (serverLogs) {
+    console.error("--- Server Output ---\n" + serverLogs);
+  }
+  console.error(err);
+  process.exitCode = 1;
+} finally {
+  if (serverProc && !serverProc.killed) {
+    serverProc.kill("SIGTERM");
+  }
+}
+
+async function runTests() {
 let cookie = "";
 async function request(path, method = "GET", body, expected = 200, authenticated = true) {
   const response = await fetch(`${origin}/api/backend/${path}`, { method,
@@ -60,3 +107,4 @@ await request(`questions/${q.id}`,"GET",undefined,404,false);
 await request("auth/logout","POST",{});
 await request("auth/me","GET",undefined,401);
 console.log("PASS: gateway boundaries, secure session, signed upload, replay-safe confirmation, review, flags, conflicts, separate solution approval, publication, semantic search, unpublishing and logout.");
+}
