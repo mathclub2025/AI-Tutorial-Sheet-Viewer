@@ -13,7 +13,14 @@ async function relay(request: NextRequest, ctx: { params: Promise<{ path: string
   const path = (await ctx.params).path.join("/");
   if (!rules[request.method]?.some(r => r.test(path))) return error("Operation not available", 404);
   const origin = process.env.WEBSITE_ORIGIN || request.nextUrl.origin;
-  if (request.method !== "GET" && request.headers.get("origin") !== origin) return error("Request origin is not allowed", 403);
+  const reqOrigin = request.headers.get("origin");
+  const isLanOrigin = Boolean(
+    reqOrigin &&
+      /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(
+        reqOrigin,
+      ),
+  );
+  if (request.method !== "GET" && reqOrigin !== origin && !isLanOrigin) return error("Request origin is not allowed", 403);
   const base = process.env.BACKEND_URL;
   if (!base) return error("The website backend has not been configured", 503);
   const staff = path.startsWith("auth/") || path.startsWith("admin/");
