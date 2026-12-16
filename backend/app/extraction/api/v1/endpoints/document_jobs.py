@@ -18,23 +18,27 @@ from app.extraction.services.job_bridge import (
     DocumentJobRunner,
     ExtractionJobStore,
     JobConflictError,
+    PostgresExtractionJobStore,
+    create_job_store,
 )
 
 router = APIRouter(tags=["Internal Extraction Bridge"])
 
-_store: ExtractionJobStore | None = None
+_store: ExtractionJobStore | PostgresExtractionJobStore | None = None
 _runner: DocumentJobRunner | None = None
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="extract-bridge")
 
 
-def get_job_store() -> ExtractionJobStore:
+def get_job_store() -> ExtractionJobStore | PostgresExtractionJobStore:
     global _store
     if _store is None:
-        _store = ExtractionJobStore()
+        _store = create_job_store()
     return _store
 
 
-def get_job_runner(store: ExtractionJobStore = Depends(get_job_store)) -> DocumentJobRunner:
+def get_job_runner(
+    store: ExtractionJobStore | PostgresExtractionJobStore = Depends(get_job_store),
+) -> DocumentJobRunner:
     global _runner
     if _runner is None or _runner.store is not store:
         _runner = DocumentJobRunner(store)

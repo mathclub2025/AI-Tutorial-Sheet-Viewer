@@ -1,9 +1,9 @@
 """Application settings and environment variable configuration."""
 
-from typing import List
+from typing import Annotated, List
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -80,12 +80,25 @@ class Settings(BaseSettings):
     ]
 
     # CORS Settings
-    CORS_ORIGINS: List[str] = ["*"]
+    CORS_ORIGINS: Annotated[List[str], NoDecode] = ["*"]
     CORS_ALLOW_CREDENTIALS: bool = True
     CORS_ALLOW_METHODS: List[str] = ["*"]
     CORS_ALLOW_HEADERS: List[str] = ["*"]
 
+    @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                return value
+            return [item.strip() for item in raw.split(",") if item.strip()]
+        return value
+
     # Extraction Bridge Settings
+    DATABASE_URL: str = ""
     AI_SERVICE_TOKEN: str = ""
     DATA_SERVICE_BASE_URL: str = ""
     GATEWAY_BASE_URL: str = ""

@@ -74,7 +74,7 @@ def test_bridge_persistence_across_restart(tmp_path):
     req = AgentDocumentJobRequest(
         document_id="doc-99",
         document_version="v1",
-        source_type=SourceType.pyq,
+        source_type=SourceType.PYQ,
         client_job_key="persist-key-1",
         request_id="req-99",
     )
@@ -107,7 +107,7 @@ def test_bridge_runner_completion_and_callback_retry(bridge_store, monkeypatch):
     req = AgentDocumentJobRequest(
         document_id="doc-2",
         document_version="v1",
-        source_type=SourceType.tutorial,
+        source_type=SourceType.TUTORIAL,
         client_job_key="key-run-1234",
         request_id="req-2",
     )
@@ -163,7 +163,7 @@ def test_bridge_crash_recovery(bridge_store, monkeypatch):
     req = AgentDocumentJobRequest(
         document_id="doc-crash",
         document_version="v1",
-        source_type=SourceType.tutorial,
+        source_type=SourceType.TUTORIAL,
         client_job_key="key-crash-1234",
         request_id="req-crash",
     )

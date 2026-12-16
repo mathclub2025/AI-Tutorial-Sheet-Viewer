@@ -9,11 +9,13 @@ import sqlite3
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 import httpx
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
 
 from app.domain.models import (
     AgentDocumentJobAck,
@@ -22,7 +24,7 @@ from app.domain.models import (
     DocumentResult,
     ExtractedQuestion,
     JobFailure,
-    QuestionSource,
+    SourceReference,
     SourceType,
 )
 from app.extraction.config import settings
@@ -66,6 +68,10 @@ class DocumentVersionConflictError(Exception):
 
 class NoQuestionsExtractedError(Exception):
     """Raised when extraction yields zero questions."""
+
+
+class InvalidStateTransitionError(Exception):
+    """Raised when an invalid job state transition is attempted."""
 
 
 def _utc_now_iso() -> str:
@@ -133,7 +139,7 @@ def map_extraction_result_to_questions(
                 subject=subject,
                 module=module,
                 topic=None,
-                source=QuestionSource(
+                source=SourceReference(
                     source_type=source_type,
                     document_id=document_id,
                     document_title=document_title,
@@ -391,13 +397,13 @@ class DocumentJobRunner:
             result = extractor.extract_from_image(processed)
         return list(getattr(result, "questions", []) or [])
 
-    def _send_callback(self, result: DocumentResult) -> None:
+    def _send_callback(self, job_id: str, result: DocumentResult) -> None:
         base = settings.GATEWAY_BASE_URL.rstrip("/")
-        url = f"{base}/internal/v1/document-jobs/{result.job_id}/result"
+        url = f"{base}/internal/v1/document-jobs/{job_id}/result"
         body = result.model_dump(mode="json")
         max_retries = max(1, settings.CALLBACK_MAX_RETRIES)
         for attempt in range(1, max_retries + 1):
-            self.store.increment_attempts(result.job_id)
+            self.store.increment_attempts(job_id)
             try:
                 with self._http_client_factory() as client:
                     resp = client.post(
@@ -409,7 +415,7 @@ class DocumentJobRunner:
                     resp.raise_for_status()
                     return
             except httpx.HTTPError as exc:
-                logger.warning("Callback attempt %s/%s failed for %s: %s", attempt, max_retries, result.job_id, exc)
+                logger.warning("Callback attempt %s/%s failed for %s: %s", attempt, max_retries, job_id, exc)
                 if attempt < max_retries:
                     time.sleep(min(2.0 ** (attempt - 1), 4.0))
                 else:
@@ -444,7 +450,6 @@ class DocumentJobRunner:
                 year=doc_meta.get("year"),
             )
             result = DocumentResult(
-                job_id=job_id,
                 event_id=event_id,
                 document_id=status.document_id,
                 document_version=status.document_version,
@@ -456,12 +461,11 @@ class DocumentJobRunner:
             )
             sha = hashlib.sha256(json.dumps(result.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
             self.store.mark_completed(job_id, len(questions), event_id, sha)
-            self._send_callback(result)
+            self._send_callback(job_id, result)
         except Exception as exc:
             code = map_exception_to_failure_code(exc)
             message = str(exc) or code
             result = DocumentResult(
-                job_id=job_id,
                 event_id=event_id,
                 document_id=status.document_id,
                 document_version=status.document_version,
@@ -475,7 +479,7 @@ class DocumentJobRunner:
             self.store.mark_failed(job_id, code, message, event_id, sha)
             if settings.GATEWAY_BASE_URL:
                 try:
-                    self._send_callback(result)
+                    self._send_callback(job_id, result)
                 except Exception:
                     logger.exception("Failed to deliver failure callback for %s", job_id)
 
@@ -485,7 +489,6 @@ class DocumentJobRunner:
             job_id = row["job_id"]
             event_id = f"evt-{uuid.uuid4().hex[:16]}"
             result = DocumentResult(
-                job_id=job_id,
                 event_id=event_id,
                 document_id=row["document_id"],
                 document_version=row["document_version"],
@@ -499,7 +502,281 @@ class DocumentJobRunner:
             self.store.mark_failed(job_id, "EXTRACTOR_CRASHED", "Job timed out or worker crashed", event_id, sha)
             if settings.GATEWAY_BASE_URL:
                 try:
-                    self._send_callback(result)
+                    self._send_callback(job_id, result)
                 except Exception:
                     logger.exception("Failed to deliver crash-recovery callback for %s", job_id)
         return len(stale)
+
+
+class PostgresExtractionJobStore:
+    """PostgreSQL-backed durable store for extraction bridge jobs with atomic claiming and leases."""
+
+    def __init__(self, database_url: str, *, engine: Engine | None = None) -> None:
+        self._engine = engine or create_engine(database_url, pool_pre_ping=True)
+
+    def is_ready(self) -> bool:
+        try:
+            with self._engine.connect() as conn:
+                conn.execute(text("SELECT 1")).fetchone()
+            return True
+        except Exception:
+            return False
+
+    def dispatch_job(self, req: AgentDocumentJobRequest) -> tuple[AgentDocumentJobAck, bool]:
+        now = datetime.now(timezone.utc)
+        job_id = f"job-{uuid.uuid4().hex[:16]}"
+        row_id = str(uuid.uuid4())
+        with self._engine.begin() as conn:
+            inserted = conn.execute(
+                text(
+                    """
+                    INSERT INTO extraction_jobs (
+                        id, job_id, client_job_key, document_id, document_version,
+                        source_type, request_id, status, progress, attempts, updated_at
+                    ) VALUES (
+                        :id, :job_id, :client_job_key, :document_id, :document_version,
+                        :source_type, :request_id, 'queued', 0, 0, :updated_at
+                    )
+                    ON CONFLICT (client_job_key) DO NOTHING
+                    RETURNING job_id
+                    """
+                ),
+                {
+                    "id": row_id,
+                    "job_id": job_id,
+                    "client_job_key": req.client_job_key,
+                    "document_id": req.document_id,
+                    "document_version": req.document_version,
+                    "source_type": req.source_type.value,
+                    "request_id": req.request_id,
+                    "updated_at": now,
+                },
+            ).fetchone()
+            if inserted is not None:
+                return AgentDocumentJobAck(status="queued", job_id=inserted[0]), True
+
+            existing = conn.execute(
+                text(
+                    """
+                    SELECT job_id, document_id, document_version, source_type
+                    FROM extraction_jobs
+                    WHERE client_job_key = :client_job_key
+                    """
+                ),
+                {"client_job_key": req.client_job_key},
+            ).mappings().fetchone()
+            if existing is None:
+                raise RuntimeError("Concurrent insert conflict without existing row")
+            if (
+                existing["document_id"] != req.document_id
+                or existing["document_version"] != req.document_version
+                or existing["source_type"] != req.source_type.value
+            ):
+                raise JobConflictError(
+                    f"client_job_key '{req.client_job_key}' already bound to a different document"
+                )
+            return AgentDocumentJobAck(status="queued", job_id=existing["job_id"]), False
+
+    def get_job_status(self, job_id: str) -> DocumentJobStatus | None:
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT * FROM extraction_jobs WHERE job_id = :job_id"),
+                {"job_id": job_id},
+            ).mappings().fetchone()
+        if row is None:
+            return None
+        error = None
+        if row["status"] == "failed":
+            error = JobFailure(
+                code=row["error_code"] or "EXTRACTION_INTERNAL_ERROR",
+                message=row["error_message"] or "Extraction failed",
+            )
+        return DocumentJobStatus(
+            job_id=row["job_id"],
+            status=row["status"],
+            document_id=row["document_id"],
+            document_version=row["document_version"],
+            client_job_key=row["client_job_key"],
+            source_type=SourceType(row["source_type"]),
+            progress=row["progress"],
+            extracted_count=row["extracted_count"],
+            error=error,
+        )
+
+    def claim_next_job(self, worker_id: str, lease_seconds: int = 1800) -> str | None:
+        now = datetime.now(timezone.utc)
+        lease_expires_at = now + timedelta(seconds=lease_seconds)
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT job_id FROM extraction_jobs
+                    WHERE status = 'queued'
+                    ORDER BY updated_at ASC
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                    """
+                )
+            ).fetchone()
+            if row is None:
+                return None
+            job_id = row[0]
+            conn.execute(
+                text(
+                    """
+                    UPDATE extraction_jobs
+                    SET status = 'processing',
+                        progress = 10,
+                        worker_id = :worker_id,
+                        lease_expires_at = :lease_expires_at,
+                        started_at = COALESCE(started_at, :now),
+                        updated_at = :now
+                    WHERE job_id = :job_id
+                    """
+                ),
+                {
+                    "worker_id": worker_id,
+                    "lease_expires_at": lease_expires_at,
+                    "now": now,
+                    "job_id": job_id,
+                },
+            )
+            return job_id
+
+    def mark_processing(self, job_id: str, worker_id: str = "worker-local", lease_seconds: int = 1800) -> None:
+        now = datetime.now(timezone.utc)
+        lease_expires_at = now + timedelta(seconds=lease_seconds)
+        with self._engine.begin() as conn:
+            res = conn.execute(
+                text(
+                    """
+                    UPDATE extraction_jobs
+                    SET status = 'processing',
+                        progress = 10,
+                        worker_id = :worker_id,
+                        lease_expires_at = :lease_expires_at,
+                        started_at = COALESCE(started_at, :now),
+                        updated_at = :now
+                    WHERE job_id = :job_id AND status = 'queued'
+                    """
+                ),
+                {
+                    "worker_id": worker_id,
+                    "lease_expires_at": lease_expires_at,
+                    "now": now,
+                    "job_id": job_id,
+                },
+            )
+            if res.rowcount == 0:
+                raise InvalidStateTransitionError(f"Cannot transition job {job_id} to processing")
+
+    def mark_completed(self, job_id: str, extracted_count: int, event_id: str, result_sha256: str) -> None:
+        now = datetime.now(timezone.utc)
+        with self._engine.begin() as conn:
+            res = conn.execute(
+                text(
+                    """
+                    UPDATE extraction_jobs
+                    SET status = 'completed',
+                        progress = 100,
+                        extracted_count = :extracted_count,
+                        error_code = NULL,
+                        error_message = NULL,
+                        event_id = :event_id,
+                        result_sha256 = :result_sha256,
+                        lease_expires_at = NULL,
+                        finished_at = :now,
+                        updated_at = :now
+                    WHERE job_id = :job_id AND status IN ('queued', 'processing')
+                    """
+                ),
+                {
+                    "extracted_count": extracted_count,
+                    "event_id": event_id,
+                    "result_sha256": result_sha256,
+                    "now": now,
+                    "job_id": job_id,
+                },
+            )
+            if res.rowcount == 0:
+                raise InvalidStateTransitionError(f"Cannot transition job {job_id} to completed")
+
+    def mark_failed(self, job_id: str, code: str, message: str, event_id: str, result_sha256: str) -> None:
+        now = datetime.now(timezone.utc)
+        with self._engine.begin() as conn:
+            res = conn.execute(
+                text(
+                    """
+                    UPDATE extraction_jobs
+                    SET status = 'failed',
+                        progress = 100,
+                        extracted_count = NULL,
+                        error_code = :code,
+                        error_message = :message,
+                        event_id = :event_id,
+                        result_sha256 = :result_sha256,
+                        lease_expires_at = NULL,
+                        finished_at = :now,
+                        updated_at = :now
+                    WHERE job_id = :job_id AND status IN ('queued', 'processing')
+                    """
+                ),
+                {
+                    "code": code,
+                    "message": message[:500],
+                    "event_id": event_id,
+                    "result_sha256": result_sha256,
+                    "now": now,
+                    "job_id": job_id,
+                },
+            )
+            if res.rowcount == 0:
+                raise InvalidStateTransitionError(f"Cannot transition job {job_id} to failed")
+
+    def increment_attempts(self, job_id: str) -> int:
+        now = datetime.now(timezone.utc)
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    UPDATE extraction_jobs
+                    SET attempts = attempts + 1, updated_at = :now
+                    WHERE job_id = :job_id
+                    RETURNING attempts
+                    """
+                ),
+                {"now": now, "job_id": job_id},
+            ).fetchone()
+            return int(row[0]) if row else 0
+
+    def list_stale_processing_jobs(self, timeout_seconds: int) -> list[dict[str, Any]]:
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=timeout_seconds)
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT * FROM extraction_jobs
+                    WHERE status = 'processing'
+                      AND (
+                        (lease_expires_at IS NOT NULL AND lease_expires_at <= :now)
+                        OR (lease_expires_at IS NULL AND COALESCE(started_at, updated_at) <= :cutoff)
+                      )
+                    """
+                ),
+                {"now": datetime.now(timezone.utc), "cutoff": cutoff},
+            ).mappings().fetchall()
+        return [dict(r) for r in rows]
+
+    def list_queued_jobs(self) -> list[dict[str, Any]]:
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT * FROM extraction_jobs WHERE status = 'queued' ORDER BY updated_at ASC")
+            ).mappings().fetchall()
+        return [dict(r) for r in rows]
+
+
+def create_job_store() -> ExtractionJobStore | PostgresExtractionJobStore:
+    """Create the configured extraction job store (PostgreSQL in production, SQLite fallback for local/unit)."""
+    if settings.DATABASE_URL:
+        return PostgresExtractionJobStore(settings.DATABASE_URL)
+    return ExtractionJobStore()
