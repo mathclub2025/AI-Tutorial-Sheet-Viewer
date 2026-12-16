@@ -6,7 +6,6 @@ Never prints or logs credentials.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import uuid
 from pathlib import Path
@@ -54,33 +53,31 @@ def test_live_b2_disposable_upload_download_delete():
     storage = B2Storage(settings)
 
     run_id = uuid.uuid4().hex[:12]
-    object_key = f"integration-tests/{run_id}/disposable.txt"
-    payload = f"disposable-b2-test-{run_id}\n".encode("utf-8")
-    expected_sha = hashlib.sha256(payload).hexdigest()
+    object_key = f"documents/integration-test-{run_id}/disposable.pdf"
+    payload = f"%PDF-1.4\ndisposable-b2-test-{run_id}\n%%EOF\n".encode("utf-8")
 
     created_keys: list[str] = []
     try:
-        signed_put = storage.create_signed_upload(
+        signed_url = storage.upload_url(
             object_key=object_key,
-            content_type="text/plain",
+            content_type="application/pdf",
             size_bytes=len(payload),
-            sha256_hex=expected_sha,
+            expires=120,
         )
         created_keys.append(object_key)
 
         put_resp = httpx.put(
-            signed_put.url,
+            signed_url,
             content=payload,
-            headers=signed_put.required_headers,
+            headers={"Content-Type": "application/pdf"},
             timeout=20.0,
         )
         assert put_resp.status_code in (200, 201), f"Upload failed with status {put_resp.status_code}"
 
-        meta = storage.head_object(object_key)
-        assert meta.size_bytes == len(payload)
+        assert storage.object_exists(object_key) is True
 
-        signed_get = storage.create_signed_download(object_key=object_key)
-        get_resp = httpx.get(signed_get.url, timeout=20.0)
+        signed_get = storage.download_url(object_key=object_key)
+        get_resp = httpx.get(signed_get, timeout=20.0)
         assert get_resp.status_code == 200
         assert get_resp.content == payload
     finally:
@@ -90,5 +87,4 @@ def test_live_b2_disposable_upload_download_delete():
             except Exception as exc:
                 pytest.fail(f"Cleanup failed for disposable object {key}: {type(exc).__name__}")
 
-    with pytest.raises(Exception):
-        storage.head_object(object_key)
+    assert storage.object_exists(object_key) is False
