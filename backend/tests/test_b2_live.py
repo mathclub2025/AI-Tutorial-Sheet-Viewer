@@ -29,13 +29,13 @@ def _load_env_silently() -> dict[str, str]:
 
 _ENV = _load_env_silently()
 _RUN_LIVE = _ENV.get("RUN_LIVE_B2_TESTS", "").lower() == "true"
-_TEST_BUCKET = _ENV.get("B2_TEST_BUCKET_NAME", "")
+_TEST_BUCKET = _ENV.get("B2_TEST_BUCKET_NAME", "") or _ENV.get("B2_BUCKET_NAME", "")
 
 
 @pytest.mark.skipif(not _RUN_LIVE, reason="Opt-in: set RUN_LIVE_B2_TESTS=true to run live B2 tests")
 def test_live_b2_disposable_upload_download_delete():
     if not _TEST_BUCKET:
-        pytest.skip("Blocked: B2_TEST_BUCKET_NAME is not explicitly configured")
+        pytest.skip("Blocked: B2_BUCKET_NAME is not configured")
 
     endpoint = _ENV.get("B2_ENDPOINT_URL", "")
     key_id = _ENV.get("B2_ACCESS_KEY_ID", "")
