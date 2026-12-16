@@ -85,6 +85,16 @@ class Settings(BaseSettings):
     CORS_ALLOW_METHODS: List[str] = ["*"]
     CORS_ALLOW_HEADERS: List[str] = ["*"]
 
+    # Extraction Bridge Settings
+    AI_SERVICE_TOKEN: str = ""
+    DATA_SERVICE_BASE_URL: str = ""
+    GATEWAY_BASE_URL: str = ""
+    AI_DATA_TOKEN: str = ""
+    AI_CALLBACK_TOKEN: str = ""
+    JOB_TIMEOUT_SECONDS: int = 1800
+    JOB_STORE_PATH: str = "extraction_jobs.sqlite3"
+    CALLBACK_MAX_RETRIES: int = 3
+
 
 
 settings = Settings()

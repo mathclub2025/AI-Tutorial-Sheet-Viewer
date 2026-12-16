@@ -6,7 +6,8 @@
 **/.ruff_cache/
 **/.test-*/
 **/*.egg-info/
-**/.env.local
+**/.env
+**/.env.*
 **/lint-report.json
 **/*.tsbuildinfo
 **/migration-check.sql
@@ -16,4 +17,3 @@
 # Environment secrets (preserve example templates)
 !**/.env.example
 !**/.env.*.example
-config.bat

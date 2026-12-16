@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.extraction.api.v1.endpoints import health
+from app.extraction.api.v1.endpoints import document_jobs, health
 from app.extraction.api.v1.router import api_router
 from app.extraction.config import settings
 from app.extraction.schemas.api import ErrorResponse
@@ -66,6 +66,7 @@ def create_app() -> FastAPI:
 
     # Root-level health check (for load balancers and orchestrators)
     app.include_router(health.router)
+    app.include_router(document_jobs.router)
 
     # Versioned API routes
     app.include_router(api_router, prefix="/api/v1")
