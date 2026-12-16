@@ -59,3 +59,9 @@ Production deployment and these external-service checks remain pending because t
 - **Gemini (`backend/tests/test_gemini_live.py`)**:
   - Opt-in via `RUN_LIVE_GEMINI_TESTS=true` and `GEMINI_API_KEY`.
   - Result when executed: **failed** (`404 NOT_FOUND` for `models/text-embedding-004` on Gemini API `v1`).
+
+### Corrected Live Gemini Vision & FastEmbed Verification (2026-12-17)
+
+- **Gemini Vision (`backend/tests/test_gemini_live.py::test_live_gemini_vision_extraction`)**: **PASSED** against the live Gemini API using `GeminiMathExtractor().extract_from_image(...)` with a synthetic math image. (The earlier `404 NOT_FOUND` on `text-embedding-004` was caused by mistakenly targeting Gemini embeddings instead of Gemini Vision extraction.)
+- **FastEmbed (`backend/tests/test_gemini_live.py::test_fastembed_embedding_generation`)**: **SKIPPED** (`fastembed` package is not installed in `backend/.venv`).
+- **Backblaze B2 (`backend/tests/test_b2_live.py`)**: **SKIPPED** (`B2_TEST_BUCKET_NAME` not configured).
