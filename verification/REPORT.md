@@ -50,3 +50,12 @@ Production deployment and these external-service checks remain pending because t
 - **Backend suite**: `pytest` passed (exit code 0, 2 expected skips); `ruff check app tests scripts` passed.
 - **Frontend suite**: `npm run lint` (0 errors), `npx tsc --noEmit`, `npm run build`, and `npm audit` (0 vulnerabilities) passed. `frontend/tests/integration.mjs` now manages the Next.js server lifecycle cleanly on `127.0.0.1:3100` (full E2E against live backend requires `BACKEND_URL` configured).
 - **Unverified external dependencies**: Live Backblaze B2 cloud bucket acceptance and live Gemini/embedding provider calls remain unverified in this environment.
+
+### Opt-in Live Integration Tests (2026-12-17)
+
+- **Backblaze B2 (`backend/tests/test_b2_live.py`)**:
+  - Opt-in via `RUN_LIVE_B2_TESTS=true` and `B2_TEST_BUCKET_NAME=<disposable-bucket>`.
+  - Result when executed: **skipped** (`Blocked: B2_TEST_BUCKET_NAME is not explicitly configured`).
+- **Gemini (`backend/tests/test_gemini_live.py`)**:
+  - Opt-in via `RUN_LIVE_GEMINI_TESTS=true` and `GEMINI_API_KEY`.
+  - Result when executed: **failed** (`404 NOT_FOUND` for `models/text-embedding-004` on Gemini API `v1`).
