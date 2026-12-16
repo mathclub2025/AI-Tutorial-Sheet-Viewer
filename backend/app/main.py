@@ -119,6 +119,7 @@ def create_app(
     api.add_middleware(
         CORSMiddleware,
         allow_origins=config.allowed_origins,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(:\d+)?$",
         allow_credentials=config.cors_allow_credentials,
         allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
         allow_headers=["X-API-Key", "Authorization", "Content-Type", "X-Request-ID"],
