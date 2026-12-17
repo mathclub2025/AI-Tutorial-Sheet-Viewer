@@ -104,14 +104,14 @@ def map_exception_to_failure_code(exc: Exception) -> str:
 
 
 def map_extraction_result_to_questions(
-    questions: list[Any],
-    *,
-    document_id: str,
-    source_type: SourceType,
-    document_title: str,
-    subject: str | None,
-    module: str | None,
-    year: int | None,
+        questions: list[Any],
+        *,
+        document_id: str,
+        source_type: SourceType,
+        document_title: str,
+        subject: str | None,
+        module: str | None,
+        year: int | None,
 ) -> list[ExtractedQuestion]:
     """Map PaperExtractionResult.questions to gateway ExtractedQuestion items."""
     normalized_subject = (subject or "").strip()[:100] or "General"
@@ -198,24 +198,24 @@ class ExtractionJobStore:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS extraction_jobs (
-                    id TEXT PRIMARY KEY,
-                    job_id TEXT UNIQUE NOT NULL,
-                    client_job_key TEXT UNIQUE NOT NULL,
-                    document_id TEXT NOT NULL,
-                    document_version TEXT NOT NULL,
-                    source_type TEXT NOT NULL,
-                    request_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    progress INTEGER NOT NULL,
-                    extracted_count INTEGER,
-                    error_code TEXT,
-                    error_message TEXT,
-                    event_id TEXT,
-                    result_sha256 TEXT,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    started_at TEXT,
-                    finished_at TEXT,
-                    updated_at TEXT NOT NULL
+                                                               id TEXT PRIMARY KEY,
+                                                               job_id TEXT UNIQUE NOT NULL,
+                                                               client_job_key TEXT UNIQUE NOT NULL,
+                                                               document_id TEXT NOT NULL,
+                                                               document_version TEXT NOT NULL,
+                                                               source_type TEXT NOT NULL,
+                                                               request_id TEXT NOT NULL,
+                                                               status TEXT NOT NULL,
+                                                               progress INTEGER NOT NULL,
+                                                               extracted_count INTEGER,
+                                                               error_code TEXT,
+                                                               error_message TEXT,
+                                                               event_id TEXT,
+                                                               result_sha256 TEXT,
+                                                               attempts INTEGER NOT NULL DEFAULT 0,
+                                                               started_at TEXT,
+                                                               finished_at TEXT,
+                                                               updated_at TEXT NOT NULL
                 )
                 """
             )
@@ -239,9 +239,9 @@ class ExtractionJobStore:
             ).fetchone()
             if row is not None:
                 if (
-                    row["document_id"] != req.document_id
-                    or row["document_version"] != req.document_version
-                    or row["source_type"] != req.source_type.value
+                        row["document_id"] != req.document_id
+                        or row["document_version"] != req.document_version
+                        or row["source_type"] != req.source_type.value
                 ):
                     raise JobConflictError(
                         f"client_job_key '{req.client_job_key}' already bound to a different document"
@@ -378,10 +378,10 @@ class DocumentJobRunner:
     """Executes extraction jobs, downloads source documents, and delivers callbacks."""
 
     def __init__(
-        self,
-        store: ExtractionJobStore,
-        *,
-        http_client_factory: Callable[[], httpx.Client] | None = None,
+            self,
+            store: ExtractionJobStore,
+            *,
+            http_client_factory: Callable[[], httpx.Client] | None = None,
     ) -> None:
         self.store = store
         self._http_client_factory = http_client_factory or (lambda: httpx.Client(timeout=30.0))
@@ -410,13 +410,17 @@ class DocumentJobRunner:
 
     def _run_pipeline(self, file_bytes: bytes, content_type: str, filename: str) -> list[Any]:
         extractor = GeminiMathExtractor()
+        preprocessor = ImagePreprocessor()
         if content_type == "application/pdf" or filename.lower().endswith(".pdf"):
             processor = PDFProcessor()
-            pages = processor.process_pdf_bytes(file_bytes)
-            result = extractor.extract_from_pdf_pages(pages)
+            rendered_pages = processor.process_pdf(file_bytes)
+            preprocessed_pages = [
+                (page.page_number, preprocessor.preprocess(page.image_bytes))
+                for page in rendered_pages
+            ]
+            result = extractor.extract_from_pdf_pages(preprocessed_pages)
         else:
-            preprocessor = ImagePreprocessor()
-            processed = preprocessor.process_image_bytes(file_bytes, filename=filename)
+            processed = preprocessor.preprocess(file_bytes)
             result = extractor.extract_from_image(processed)
         return list(getattr(result, "questions", []) or [])
 
@@ -558,9 +562,9 @@ class PostgresExtractionJobStore:
                         id, job_id, client_job_key, document_id, document_version,
                         source_type, request_id, status, progress, attempts, updated_at
                     ) VALUES (
-                        :id, :job_id, :client_job_key, :document_id, :document_version,
-                        :source_type, :request_id, 'queued', 0, 0, :updated_at
-                    )
+                                 :id, :job_id, :client_job_key, :document_id, :document_version,
+                                 :source_type, :request_id, 'queued', 0, 0, :updated_at
+                             )
                     ON CONFLICT (client_job_key) DO NOTHING
                     RETURNING job_id
                     """
@@ -592,9 +596,9 @@ class PostgresExtractionJobStore:
             if existing is None:
                 raise RuntimeError("Concurrent insert conflict without existing row")
             if (
-                existing["document_id"] != req.document_id
-                or existing["document_version"] != req.document_version
-                or existing["source_type"] != req.source_type.value
+                    existing["document_id"] != req.document_id
+                    or existing["document_version"] != req.document_version
+                    or existing["source_type"] != req.source_type.value
             ):
                 raise JobConflictError(
                     f"client_job_key '{req.client_job_key}' already bound to a different document"
@@ -637,7 +641,7 @@ class PostgresExtractionJobStore:
                     SELECT job_id FROM extraction_jobs
                     WHERE status = 'queued'
                     ORDER BY updated_at ASC
-                    FOR UPDATE SKIP LOCKED
+                        FOR UPDATE SKIP LOCKED
                     LIMIT 1
                     """
                 )
@@ -783,8 +787,8 @@ class PostgresExtractionJobStore:
                     WHERE status = 'processing'
                       AND (
                         (lease_expires_at IS NOT NULL AND lease_expires_at <= :now)
-                        OR (lease_expires_at IS NULL AND COALESCE(started_at, updated_at) <= :cutoff)
-                      )
+                            OR (lease_expires_at IS NULL AND COALESCE(started_at, updated_at) <= :cutoff)
+                        )
                     """
                 ),
                 {"now": datetime.now(timezone.utc), "cutoff": cutoff},

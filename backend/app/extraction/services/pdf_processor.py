@@ -118,6 +118,8 @@ class PDFProcessor:
                 doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
             except Exception as exc:
                 raise CorruptPDFError(f"Corrupted or unreadable PDF document: {exc}") from exc
+            if doc is None:
+                raise CorruptPDFError("Could not open PDF document")
 
             # 4. Encryption and password protection check
             if doc.is_encrypted or doc.needs_pass:

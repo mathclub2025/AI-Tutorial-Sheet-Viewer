@@ -49,6 +49,8 @@ def main():
                 session.add(user)
                 session.flush()
                 action = "admin_created_cli"
+            if user is None:
+                parser.error("Account could not be resolved")
             session.add(
                 AuditLog(
                     action=action,

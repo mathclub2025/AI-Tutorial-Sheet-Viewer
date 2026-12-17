@@ -77,6 +77,8 @@ def create_app(
             if config.backend_mode == BackendMode.DEMO:
                 q, a = q or DemoQuestions(), a or DemoAI()
             elif config.backend_mode == BackendMode.HTTP:
+                if client is None:
+                    raise RuntimeError("HTTP integration client was not initialized")
                 p2_circuit = CircuitBreaker(
                     config.circuit_failure_threshold, config.circuit_reset_seconds
                 )
@@ -108,7 +110,8 @@ def create_app(
             yield
         finally:
             if owns_client:
-                await client.aclose()
+                if owns_client and client is not None:
+                    await client.aclose()
 
     api.router.lifespan_context = lifespan
     api.add_exception_handler(ServiceError, service_error_handler)

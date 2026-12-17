@@ -11,6 +11,7 @@ import logging
 import random
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from google import genai
@@ -86,7 +87,8 @@ ABSOLUTE CARDINAL RULES:
    - If handwriting or symbols are faint, messy, partially cut off, or uncertain, assign an appropriately lower confidence_score (e.g. 0.50 to 0.70), set "needs_human_review": true, and add ["uncertain_transcription"] or ["illegible_handwriting"] to "review_reasons".
    - Assign realistic confidence_score values between 0.0 and 1.0 reflecting genuine visual transcription clarity.
 
-Strictly adhere to the output JSON schema."""
+Strictly adhere to the output JSON schema.
+Return ONLY valid JSON matching the output schema. Do not wrap the response in Markdown code fences or include any explanatory text."""
 
 USER_PROMPT = """Analyze this mathematical paper image.
 Extract all visible questions, subquestions, and explicitly written answers.
@@ -130,7 +132,8 @@ YOUR TASKS:
 5. MATHEMATICAL NOTATION:
    - Preserve all standard LaTeX notation exactly.
 
-Strictly adhere to the output JSON schema."""
+Strictly adhere to the output JSON schema.
+Return ONLY valid JSON matching the output schema. Do not wrap the response in Markdown code fences or include any explanatory text."""
 
 RECONCILIATION_USER_PROMPT = """Reconcile the following page-level extracted mathematical blocks across consecutive pages.
 Resolve cross-page question continuations, group subparts under parent questions, and preserve all explicit answers.
@@ -159,6 +162,20 @@ class MalformedModelOutputError(ExtractorError):
     def __init__(self, message: str, raw_output: Optional[str] = None) -> None:
         super().__init__(message)
         self.raw_output = raw_output
+
+
+class TruncatedModelOutputError(MalformedModelOutputError):
+    """Raised when Gemini output was truncated due to output token limits."""
+    pass
+
+
+@dataclass(frozen=True)
+class _GeminiResponseMeta:
+    """Metadata and raw text from a single Gemini generate_content call."""
+
+    text: str
+    model: str
+    finish_reason: Optional[str] = None
 
 
 class RateLimitExceededError(ExtractorError):
@@ -297,6 +314,77 @@ class GeminiMathExtractor:
             cleaned = "\n".join(lines).strip()
         return cleaned
 
+    def _repair_malformed_json(self, text: str) -> str:
+        """Attempt bounded, non-fabricating repair of malformed JSON syntax.
+
+        Fixes common LLM JSON syntax issues without inventing content:
+        1. Invalid backslash escapes inside string literals (e.g. LaTeX ``\\sqrt``).
+        2. Unescaped control characters (``\\n``, ``\\r``, ``\\t``) inside strings.
+        3. Trailing commas before ``}`` or ``]``.
+        4. Unclosed string literals or brackets/braces.
+        """
+        s = text.strip()
+        if not s:
+            return s
+
+        valid_escapes = set('"\\/bfnrtu')
+        out: List[str] = []
+        in_string = False
+        i = 0
+        n = len(s)
+
+        while i < n:
+            ch = s[i]
+            if not in_string:
+                if ch == '"':
+                    in_string = True
+                out.append(ch)
+                i += 1
+                continue
+
+            # Inside string literal
+            if ch == "\\":
+                if i + 1 < n:
+                    nxt = s[i + 1]
+                    if nxt in valid_escapes:
+                        out.append(ch)
+                        out.append(nxt)
+                        i += 2
+                        continue
+                    # Invalid escape (e.g. \s in \sqrt): double the backslash
+                    out.append("\\\\")
+                    out.append(nxt)
+                    i += 2
+                    continue
+                # Trailing lone backslash at end of string
+                out.append("\\\\")
+                i += 1
+                continue
+
+            if ch == '"':
+                in_string = False
+                out.append(ch)
+                i += 1
+                continue
+
+            if ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+            i += 1
+
+        if in_string:
+            out.append('"')
+
+        repaired = "".join(out)
+        # Remove trailing commas before } or ] outside strings
+        repaired = re.sub(r",(\s*[}\]])", r"\1", repaired)
+        return self._repair_truncated_json(repaired)
+
     def _repair_truncated_json(self, text: str) -> str:
         """Attempt to repair a JSON string that was truncated mid-stream.
 
@@ -387,13 +475,36 @@ class GeminiMathExtractor:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
 
-        raw_response_text = self._call_with_bounded_retries(
+        response_meta = self._call_with_bounded_retries(
             client=client,
             contents=[image_part, USER_PROMPT],
             config=config,
         )
+        raw_response_text = response_meta.text
+        resp_len = len(raw_response_text) if raw_response_text else 0
+
+        if self._is_truncated_finish_reason(response_meta.finish_reason):
+            logger.error(
+                "Gemini response truncated (model=%s, response_length=%d, finish_reason=%s, "
+                "failure_category=truncated_max_tokens, repair_attempted=False)",
+                response_meta.model,
+                resp_len,
+                response_meta.finish_reason,
+            )
+            raise TruncatedModelOutputError(
+                f"Gemini response was truncated due to output token limit "
+                f"(finish_reason={response_meta.finish_reason}).",
+                raw_output=raw_response_text,
+            )
 
         if not raw_response_text or not raw_response_text.strip():
+            logger.error(
+                "Gemini returned empty response (model=%s, response_length=%d, finish_reason=%s, "
+                "failure_category=empty_response, repair_attempted=False)",
+                response_meta.model,
+                resp_len,
+                response_meta.finish_reason,
+            )
             raise EmptyModelResponseError(
                 "Gemini returned an empty response. No content was generated."
             )
@@ -403,26 +514,59 @@ class GeminiMathExtractor:
         try:
             validated_result = PaperExtractionResult.model_validate_json(cleaned_json)
         except (ValidationError, Exception) as first_err:
-            # Attempt to repair truncated JSON (e.g. response hit output token limit)
-            repaired_json = self._repair_truncated_json(cleaned_json)
-            if repaired_json != cleaned_json:
-                try:
-                    validated_result = PaperExtractionResult.model_validate_json(repaired_json)
-                    logger.warning(
-                        "Gemini response was truncated and auto-repaired. "
-                        "Some questions from this page may be incomplete."
-                    )
-                except (ValidationError, Exception) as repair_err:
-                    raise MalformedModelOutputError(
-                        f"Model response failed schema validation (repair also failed): {repair_err}",
-                        raw_output=cleaned_json,
-                    ) from repair_err
-            elif isinstance(first_err, ValidationError):
+            # Distinguish schema-validation errors (valid JSON) from malformed JSON syntax
+            is_valid_json_syntax = False
+            try:
+                json.loads(cleaned_json)
+                is_valid_json_syntax = True
+            except Exception:
+                is_valid_json_syntax = False
+
+            if is_valid_json_syntax:
+                logger.exception(
+                    "Gemini response failed schema validation (model=%s, response_length=%d, "
+                    "finish_reason=%s, failure_category=schema_validation_error, repair_attempted=False)",
+                    response_meta.model,
+                    resp_len,
+                    response_meta.finish_reason,
+                )
                 raise MalformedModelOutputError(
                     f"Model response failed schema validation: {first_err}",
                     raw_output=cleaned_json,
                 ) from first_err
+
+            # Bounded JSON syntax repair (never fabricates content)
+            repaired_json = self._repair_malformed_json(cleaned_json)
+            if repaired_json != cleaned_json:
+                try:
+                    validated_result = PaperExtractionResult.model_validate_json(repaired_json)
+                    logger.warning(
+                        "Gemini malformed JSON was repaired (model=%s, response_length=%d, "
+                        "finish_reason=%s, failure_category=malformed_json_repaired, repair_attempted=True)",
+                        response_meta.model,
+                        resp_len,
+                        response_meta.finish_reason,
+                    )
+                except (ValidationError, Exception) as repair_err:
+                    logger.exception(
+                        "Gemini JSON repair failed (model=%s, response_length=%d, "
+                        "finish_reason=%s, failure_category=malformed_json, repair_attempted=True)",
+                        response_meta.model,
+                        resp_len,
+                        response_meta.finish_reason,
+                    )
+                    raise MalformedModelOutputError(
+                        f"Model response failed schema validation (repair also failed): {repair_err}",
+                        raw_output=cleaned_json,
+                    ) from repair_err
             else:
+                logger.exception(
+                    "Failed to parse JSON response from model (model=%s, response_length=%d, "
+                    "finish_reason=%s, failure_category=malformed_json, repair_attempted=True)",
+                    response_meta.model,
+                    resp_len,
+                    response_meta.finish_reason,
+                )
                 raise MalformedModelOutputError(
                     f"Failed to parse JSON response from model: {first_err}",
                     raw_output=cleaned_json,
@@ -521,12 +665,31 @@ class GeminiMathExtractor:
         paper_title: Optional[str] = None
         notes_parts: List[str] = []
         doc_review_reasons: List[str] = []
+        failed_pages: List[Tuple[int, str]] = []
 
         for page_num, image_result in pages:
-            page_result = self.extract_from_image(
-                image_result=image_result,
-                use_fallback_original=use_fallback_original,
-            )
+            try:
+                page_result = self.extract_from_image(
+                    image_result=image_result,
+                    use_fallback_original=use_fallback_original,
+                )
+            except (MalformedModelOutputError, EmptyModelResponseError) as page_err:
+                failure_cat = (
+                    "truncated_max_tokens"
+                    if isinstance(page_err, TruncatedModelOutputError)
+                    else "empty_response"
+                    if isinstance(page_err, EmptyModelResponseError)
+                    else "malformed_output"
+                )
+                logger.exception(
+                    "Page %d extraction failed (%s); isolating failure to preserve other pages.",
+                    page_num,
+                    failure_cat,
+                )
+                failed_pages.append((page_num, failure_cat))
+                notes_parts.append(f"Page {page_num}: extraction failed ({failure_cat})")
+                doc_review_reasons.append(f"page_{page_num}_extraction_failed:{failure_cat}")
+                continue
             if not paper_title and page_result.paper_title:
                 paper_title = page_result.paper_title
             if page_result.notes:
@@ -566,10 +729,15 @@ class GeminiMathExtractor:
                 object.__setattr__(b, "page_number", page_num)
                 all_raw_blocks.append(b)
 
+        if failed_pages and len(failed_pages) == len(pages):
+            raise MalformedModelOutputError(
+                f"All {len(pages)} PDF pages failed extraction."
+            )
+
         combined_notes = " | ".join(notes_parts) if notes_parts else None
 
         # Stage 2: Cross-Page Reconciliation
-        return self._reconcile_cross_page(
+        reconciled = self._reconcile_cross_page(
             all_questions=all_questions,
             all_raw_blocks=all_raw_blocks,
             pages_count=len(pages),
@@ -577,6 +745,12 @@ class GeminiMathExtractor:
             notes=combined_notes,
             use_reconciliation_model=use_reconciliation_model,
         )
+        if failed_pages:
+            merged_reasons = list(dict.fromkeys(list(reconciled.review_reasons) + doc_review_reasons))
+            object.__setattr__(reconciled, "review_reasons", merged_reasons)
+            if hasattr(reconciled, "needs_human_review"):
+                object.__setattr__(reconciled, "needs_human_review", True)
+        return reconciled
 
     def _reconcile_cross_page(
         self,
@@ -842,12 +1016,32 @@ class GeminiMathExtractor:
 
         return status_code, False, False
 
+    @staticmethod
+    def _extract_finish_reason(response: Any) -> Optional[str]:
+        """Safely extract the first candidate's finish_reason as a string."""
+        candidates = getattr(response, "candidates", None)
+        if not candidates:
+            return None
+        reason = getattr(candidates[0], "finish_reason", None)
+        if reason is None:
+            return None
+        value = getattr(reason, "value", None)
+        return str(value if value is not None else reason)
+
+    @staticmethod
+    def _is_truncated_finish_reason(finish_reason: Optional[str]) -> bool:
+        """Return True if finish_reason indicates output-token truncation."""
+        if not finish_reason:
+            return False
+        normalized = finish_reason.upper()
+        return "MAX_TOKENS" in normalized or normalized == "LENGTH"
+
     def _call_with_bounded_retries(
         self,
         client: genai.Client,
         contents: list,
         config: types.GenerateContentConfig,
-    ) -> str:
+    ) -> _GeminiResponseMeta:
         """Execute model request with bounded retries and at most one verified fallback."""
         candidate_models = [self.model]
         if self.fallback_model and self.fallback_model != self.model:
@@ -884,9 +1078,11 @@ class GeminiMathExtractor:
                     contents=contents,
                     config=config,
                 )
-                if response.text is not None:
-                    return response.text
-                return ""
+                return _GeminiResponseMeta(
+                    text=response.text if response.text is not None else "",
+                    model=current_model,
+                    finish_reason=self._extract_finish_reason(response),
+                )
 
             except Exception as err:
                 status_code, is_transient, is_permanent = self._classify_error(err)

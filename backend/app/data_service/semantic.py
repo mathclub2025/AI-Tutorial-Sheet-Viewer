@@ -208,6 +208,8 @@ def semantic_search(session, payload, embeddings, config):
             query_vector = normalize(vector, config.embedding_dimensions)
             for question in session.scalars(base):
                 stored = session.get(QuestionEmbedding, question.id)
+                if stored is None:
+                    continue
                 stored_vector = normalize(stored.embedding, config.embedding_dimensions)
                 score = max(
                     0.0,

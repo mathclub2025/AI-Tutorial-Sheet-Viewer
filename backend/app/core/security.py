@@ -22,7 +22,7 @@ def check(provided, expected):
 
 async def require_api_key(request: Request, provided: str | None = Security(key_header)):
     expected = request.app.state.settings.api_key
-    if expected:
+    if expected is not None:
         check(provided, expected)
 
 

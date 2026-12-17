@@ -84,6 +84,7 @@ class BaseHTTPAdapter:
         tries = 1 + (self.config.upstream_read_retries if retry_safe else 0)
         try:
             for attempt in range(tries):
+                error = None
                 try:
                     # Never follow redirects carrying internal credentials; stream to bound decoded bytes.
                     async with self.client.stream(

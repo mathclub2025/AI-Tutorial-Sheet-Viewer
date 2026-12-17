@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from hashlib import sha256
+from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import func, or_, select
@@ -21,6 +23,7 @@ from app.domain.models import (
     SearchHit,
     SearchRequest,
     SourceReference,
+    SourceType,
 )
 from app.persistence.models import (
     Answer,
@@ -423,7 +426,11 @@ class DataService:
                             QuestionTopic(
                                 question_id=question.id,
                                 topic_id=topic.id,
-                                confidence=extracted.confidence,
+                                confidence=(
+                                    Decimal(str(extracted.confidence))
+                                    if extracted.confidence is not None
+                                    else None
+                                ),
                                 assigned_by="ai",
                             )
                         )
@@ -446,7 +453,7 @@ class DataService:
                         answer.review_status = "pending_review"
             document.processing_status = "succeeded"
             document.indexing_status = "pending"
-            indexing_status = "pending"
+            indexing_status: Literal["pending", "queued", "indexed", "not_applicable"] = "pending"
         else:
             document.processing_status = "failed"
             indexing_status = "not_applicable"
@@ -541,7 +548,7 @@ class DataService:
             .limit(1)
         )
         source = SourceReference(
-            source_type=document.source_type,
+            source_type=SourceType(document.source_type) if document.source_type is not None else SourceType.PRACTICE,
             document_id=document.external_id,
             document_title=document.title,
             page_number=row.page_start,
@@ -557,6 +564,10 @@ class DataService:
             source=source,
             official_solution=answer.answer_text or None if answer else None,
             topics=[assignment.topic.name for assignment in topic_assignments],
-            difficulty=row.difficulty,
+            difficulty=(
+                row.difficulty
+                if row.difficulty in {"easy", "medium", "hard"}
+                else None
+            ),
             marks=float(row.marks) if row.marks is not None else None,
         )

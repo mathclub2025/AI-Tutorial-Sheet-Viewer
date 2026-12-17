@@ -44,7 +44,7 @@ def main():
                     raise RuntimeError("Preview callback failed: " + str(response.status_code))
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_):
+            def log_message(self, format: str, *args: object) -> None:
                 pass
 
             def cors(self):

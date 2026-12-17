@@ -115,6 +115,8 @@ def logout(
     session: DB,
     credential: Annotated[HTTPAuthorizationCredentials | None, Security(bearer)],
 ):
+    if credential is None:
+        raise ServiceError("UNAUTHORIZED", "Missing authentication credentials", 401)
     session.execute(
         delete(AuthSession).where(AuthSession.token_hash == token_hash(credential.credentials))
     )

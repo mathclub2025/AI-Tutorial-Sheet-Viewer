@@ -20,9 +20,9 @@ class WindowLimiter:
     """Fixed window per peer IP; deliberately ignores untrusted forwarding headers."""
 
     def __init__(self):
-        self.buckets = {}
+        self.buckets: dict[str, tuple[float, int]] = {}
 
-    def allow(self, key, limit, now):
+    def allow(self, key: str, limit: int, now: float):
         if not limit:
             return True, 0
         if len(self.buckets) >= 10000:

@@ -10,7 +10,7 @@ def create_database_engine(database_url: str, *, pool_size: int = 5) -> Engine:
         raise ValueError("DATABASE_URL must be configured")
     if not database_url.startswith(("postgresql+psycopg://", "sqlite:")):
         raise ValueError("DATABASE_URL must use PostgreSQL with psycopg or SQLite for tests")
-    options = {"pool_pre_ping": True}
+    options: dict[str, object] = {"pool_pre_ping": True}
     if database_url.startswith("postgresql+psycopg://"):
         options["pool_size"] = pool_size
     return create_engine(database_url, **options)

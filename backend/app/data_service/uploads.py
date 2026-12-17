@@ -83,6 +83,8 @@ def initiate(session, payload, storage, user=None):
                 "INVALID_ASSET_TYPE", "Question and solution crops must be images", 422
             )
         parent = get_document(session, payload.document_id)
+        if parent is None:
+            raise ServiceError("DOCUMENT_NOT_FOUND", "Document was not found", 404)
         if parent.current_version != payload.document_version:
             raise ServiceError(
                 "DOCUMENT_VERSION_CONFLICT", "Asset has a stale document version", 409

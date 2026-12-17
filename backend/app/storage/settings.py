@@ -65,6 +65,8 @@ class StorageSettings(BaseSettings):
     def to_b2_settings(self) -> B2Settings:
         if not self.b2_endpoint_url:
             raise ValueError("B2 storage is not configured")
+        if not self.b2_access_key_id or not self.b2_application_key:
+            raise ValueError("B2 credentials must be configured")
 
         return B2Settings(
             endpoint_url=self.b2_endpoint_url,
