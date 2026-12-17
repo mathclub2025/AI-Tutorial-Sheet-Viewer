@@ -114,9 +114,27 @@ def map_extraction_result_to_questions(
     year: int | None,
 ) -> list[ExtractedQuestion]:
     """Map PaperExtractionResult.questions to gateway ExtractedQuestion items."""
+    normalized_subject = (subject or "").strip()[:100] or "General"
     mapped: list[ExtractedQuestion] = []
     for idx, item in enumerate(questions[:100], start=1):
         raw_text = (getattr(item, "question_text", "") or "").strip()
+        subquestions = getattr(item, "subquestions", None) or []
+        sub_parts: list[str] = []
+        sub_answers: list[str] = []
+        for sq in subquestions:
+            sq_label = (getattr(sq, "subquestion_label", "") or "").strip()
+            sq_text = (getattr(sq, "question_text", "") or "").strip()
+            if sq_text:
+                sub_parts.append(f"{sq_label} {sq_text}".strip() if sq_label else sq_text)
+            if getattr(sq, "has_explicit_answer", False):
+                sq_ans = (getattr(sq, "answer", None) or "").strip()
+                if sq_ans:
+                    sub_answers.append(f"{sq_label} {sq_ans}".strip() if sq_label else sq_ans)
+
+        if sub_parts:
+            combined_subs = "\n".join(sub_parts)
+            raw_text = f"{raw_text}\n{combined_subs}" if raw_text else combined_subs
+
         if len(raw_text) > 15000:
             raw_text = raw_text[:15000]
             needs_review = True
@@ -131,12 +149,17 @@ def map_extraction_result_to_questions(
         answer_text = getattr(item, "answer", None) if has_answer else None
         if answer_text is not None:
             answer_text = answer_text.strip() or None
+        if sub_answers:
+            joined_sub_answers = "\n".join(sub_answers)
+            answer_text = f"{answer_text}\n{joined_sub_answers}" if answer_text else joined_sub_answers
+        if answer_text and len(answer_text) > 30000:
+            answer_text = answer_text[:30000]
 
         mapped.append(
             ExtractedQuestion(
                 extraction_id=f"q{idx}",
                 text=raw_text or "Question text unavailable",
-                subject=subject,
+                subject=normalized_subject,
                 module=module,
                 topic=None,
                 source=SourceReference(
@@ -390,7 +413,7 @@ class DocumentJobRunner:
         if content_type == "application/pdf" or filename.lower().endswith(".pdf"):
             processor = PDFProcessor()
             pages = processor.process_pdf_bytes(file_bytes)
-            result = extractor.extract_from_pages(pages)
+            result = extractor.extract_from_pdf_pages(pages)
         else:
             preprocessor = ImagePreprocessor()
             processed = preprocessor.process_image_bytes(file_bytes, filename=filename)
@@ -464,6 +487,7 @@ class DocumentJobRunner:
             self._send_callback(job_id, result)
         except Exception as exc:
             code = map_exception_to_failure_code(exc)
+            logger.exception("Extraction job %s failed with code %s", job_id, code)
             message = str(exc) or code
             result = DocumentResult(
                 event_id=event_id,
